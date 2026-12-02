@@ -1,8 +1,10 @@
 name: Package
 
 # A daily schedule or a manual `nightly` run refreshes the default branch's nightly prerelease;
-# other manual runs and v* tags publish tagged Beta releases as latest. Android requires its release
-# keystore; desktop signing is optional. Without CINNABAR_UPDATE_SIGNING_KEY the channel's update manifest is left unchanged.
+# other manual runs and v* tags publish tagged Beta releases as latest. Manual artifacts-only runs
+# package the selected branch without creating tags or publishing a release. Android release builds
+# require its release keystore; desktop signing is optional.
+# Without CINNABAR_UPDATE_SIGNING_KEY the channel's update manifest is left unchanged.
 on:
   schedule:
     - cron: "30 3 * * *"
@@ -12,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: Cinnabar app version (independent of the Minecraft protocol), or nightly to refresh its prerelease
+        description: App version or nightly prerelease; ignored when artifacts_only is true
         required: true
         default: current
         type: choice
@@ -21,8 +23,12 @@ on:
         description: Custom app version X.Y.Z (only for custom)
         type: string
       branch:
-        description: Branch to release (blank uses the selected workflow branch)
+        description: Branch to package (blank uses the selected workflow branch)
         type: string
+      artifacts_only:
+        description: Build downloadable workflow artifacts without creating tags or publishing a release
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ (github.event_name == 'schedule' || inputs.bump == 'nightly') && 'package-nightly' || 'package-release' }}
@@ -84,6 +90,7 @@ jobs:
           CUSTOM_VERSION: ${{ inputs.version }}
           TARGET_BRANCH: ${{ inputs.branch || github.ref_name }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          ARTIFACTS_ONLY: ${{ inputs.artifacts_only }}
           GH_TOKEN: ${{ github.token }}
         run: python3 "$GITHUB_WORKSPACE/release-tools/packaging/prepare-release.py"
 
@@ -633,17 +640,22 @@ jobs:
           CINNABAR_ANDROID_KEY_ALIAS: ${{ secrets.CINNABAR_ANDROID_KEY_ALIAS }}
           CINNABAR_ANDROID_STORE_PASSWORD: ${{ secrets.CINNABAR_ANDROID_STORE_PASSWORD }}
           CINNABAR_ANDROID_KEY_PASSWORD: ${{ secrets.CINNABAR_ANDROID_KEY_PASSWORD }}
+          ARTIFACTS_ONLY: ${{ inputs.artifacts_only }}
         run: |
-          # Android updates require the same signing identity. Never publish a throwaway test key.
-          : "${CINNABAR_ANDROID_KEYSTORE_BASE64:?Configure the Android release keystore secret}"
-          : "${CINNABAR_ANDROID_KEY_ALIAS:?Configure the Android release key alias secret}"
-          : "${CINNABAR_ANDROID_STORE_PASSWORD:?Configure the Android release store password secret}"
-          : "${CINNABAR_ANDROID_KEY_PASSWORD:?Configure the Android release key password secret}"
-          umask 077
-          keystore="$(mktemp "$RUNNER_TEMP/android-release.XXXXXX.keystore")"
-          trap 'rm -f "$keystore"' EXIT
-          printf '%s' "$CINNABAR_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
-          export CINNABAR_ANDROID_KEYSTORE="$keystore"
+          if [[ "${ARTIFACTS_ONLY:-false}" != "true" ]]; then
+            # Android updates require the same signing identity. Never publish a throwaway test key.
+            : "${CINNABAR_ANDROID_KEYSTORE_BASE64:?Configure the Android release keystore secret}"
+            : "${CINNABAR_ANDROID_KEY_ALIAS:?Configure the Android release key alias secret}"
+            : "${CINNABAR_ANDROID_STORE_PASSWORD:?Configure the Android release store password secret}"
+            : "${CINNABAR_ANDROID_KEY_PASSWORD:?Configure the Android release key password secret}"
+            umask 077
+            keystore="$(mktemp "$RUNNER_TEMP/android-release.XXXXXX.keystore")"
+            trap 'rm -f "$keystore"' EXIT
+            printf '%s' "$CINNABAR_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+            export CINNABAR_ANDROID_KEYSTORE="$keystore"
+          else
+            echo "::notice::Building an installable APK with a disposable test key; uninstall it before installing a different artifact-only build"
+          fi
           bash packaging/android/build-apk.sh
           mv target/android/*-arm64-v8a.apk "$RUNNER_TEMP/$RELEASE_ASSET"
       - uses: actions/upload-artifact@v7
@@ -698,7 +710,7 @@ jobs:
   release:
     name: Publish
     needs: [prepare, macos, windows, linux, android, ios]
-    if: ${{ github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/v') }}
+    if: ${{ !inputs.artifacts_only && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/v')) }}
     environment: release
     runs-on: ubuntu-24.04
     timeout-minutes: 20

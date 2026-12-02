@@ -3,12 +3,13 @@
 
 Environment: EVENT_NAME=push|schedule|workflow_dispatch, DEFAULT_BRANCH (main),
 BUMP=current|patch|minor|major|custom|nightly, CUSTOM_VERSION=X.Y.Z, TARGET_BRANCH,
+optional ARTIFACTS_ONLY=true for a read-only manual build,
 optional RELEASE_TAG for a tag push, and the
 standard GITHUB_REF, GITHUB_SHA, GITHUB_REPOSITORY, GITHUB_OUTPUT, GH_TOKEN.
 Dispatch must check out TARGET_BRANCH with full history and tags. A nightly
 dispatch is read-only and limited to the default branch; a tagged
-dispatch writes a release commit/tag; GitHub's token does not trigger another
-tag workflow. Outputs: channel, track, tag, version, ref, commit, ios_runner.
+dispatch writes a release commit/tag unless ARTIFACTS_ONLY=true; GitHub's token does not trigger
+another tag workflow. Outputs: channel, track, tag, version, ref, commit, ios_runner.
 ref is a commit SHA.
 """
 
@@ -186,19 +187,25 @@ def prepare() -> dict[str, str]:
     if event == "workflow_dispatch":
         target_branch = os.environ.get("TARGET_BRANCH", "") or default_branch
         git("check-ref-format", f"refs/heads/{target_branch}")
-        bump = os.environ.get("BUMP", "current")
-        if bump not in {"current", "patch", "minor", "major", "custom", rolling_channel}:
-            raise ReleaseError("BUMP must be current, patch, minor, major, custom, or " + rolling_channel)
-        if bump == rolling_channel:
-            if target_branch != default_branch:
-                raise ReleaseError(f"{bump} builds only package {default_branch}")
-            if git("symbolic-ref", "--quiet", "--short", "HEAD") != default_branch:
-                raise ReleaseError(f"manual {bump} builds must check out the default branch")
-            # Rolling channels replace one fixed prerelease named after the channel.
-            tag, source_version, channel = rolling_release["tag"], version(), rolling_channel
+        if os.environ.get("ARTIFACTS_ONLY", "").lower() == "true":
+            if git("symbolic-ref", "--quiet", "--short", "HEAD") != target_branch:
+                raise ReleaseError("artifact builds must check out the selected target branch")
+            # Fork downloads are not published updates, so keep them off all release channels.
+            tag, source_version, channel = "", version(), ""
         else:
-            tag, source_version = dispatch(target_branch, bump)
-            channel = tagged_channel
+            bump = os.environ.get("BUMP", "current")
+            if bump not in {"current", "patch", "minor", "major", "custom", rolling_channel}:
+                raise ReleaseError("BUMP must be current, patch, minor, major, custom, or " + rolling_channel)
+            if bump == rolling_channel:
+                if target_branch != default_branch:
+                    raise ReleaseError(f"{bump} builds only package {default_branch}")
+                if git("symbolic-ref", "--quiet", "--short", "HEAD") != default_branch:
+                    raise ReleaseError(f"manual {bump} builds must check out the default branch")
+                # Rolling channels replace one fixed prerelease named after the channel.
+                tag, source_version, channel = rolling_release["tag"], version(), rolling_channel
+            else:
+                tag, source_version = dispatch(target_branch, bump)
+                channel = tagged_channel
     elif event in {"push", "schedule"}:
         ref = os.environ.get("GITHUB_REF", "")
         source_version = version()
@@ -224,7 +231,7 @@ def prepare() -> dict[str, str]:
     else:
         raise ReleaseError("EVENT_NAME must be push, schedule or workflow_dispatch")
     commit = git("rev-parse", "HEAD")
-    track = "tagged" if channel == tagged_channel else "rolling"
+    track = "artifact" if not channel else "tagged" if channel == tagged_channel else "rolling"
     return {"channel": channel, "track": track, "tag": tag, "version": source_version,
             "ref": commit, "commit": commit, "ios_runner": ios_runner}
 

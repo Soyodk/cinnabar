@@ -208,8 +208,11 @@ else:
 
     def outputs(self):
         values = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
-        # The publisher signs a manifest for every prepared channel, so each needs a manifest release.
-        self.assertIn(values["channel"], UPDATE_CHANNELS)
+        if values["track"] == "artifact":
+            self.assertEqual(values["channel"], "")
+        else:
+            # The publisher signs a manifest for every prepared channel, so each needs a manifest release.
+            self.assertIn(values["channel"], UPDATE_CHANNELS)
         return values
 
     def refs(self):
@@ -294,6 +297,21 @@ else:
             self.assertNotEqual(result.returncode, 0)
             self.assert_no_outputs()
         self.assertEqual(self.git("tag"), "")
+
+    def test_artifact_only_dispatch_is_read_only_and_off_update_channels(self):
+        self.git("checkout", "-b", "feature/artifacts")
+        self.git("push", "--set-upstream", "origin", "feature/artifacts")
+        before = self.refs()
+        self.prepare(ARTIFACTS_ONLY="true", TARGET_BRANCH="feature/artifacts")
+        self.assertEqual(self.outputs(), {"channel": "", "track": "artifact", "tag": "", "version": SOURCE_VERSION,
+                                         "ref": self.initial, "commit": self.initial, "ios_runner": "xcode-27"})
+        self.assertEqual(self.refs(), before)
+        self.assertEqual(self.git("tag"), "")
+        self.assertFalse(self.log.exists())
+        result = self.prepare(check=False, ARTIFACTS_ONLY="true", TARGET_BRANCH="main")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.refs(), before)
+        self.assert_no_outputs()
 
     def test_rolling_beta_dispatch_is_rejected_without_changing_refs(self):
         before = self.refs()
