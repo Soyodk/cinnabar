@@ -20,6 +20,55 @@ fn candidate(backend: Backend, kind: wgpu::DeviceType, vendor: u32) -> Candidate
 }
 
 #[test]
+fn requested_adapter_failure_retries_automatic_without_changing_the_api() {
+    let mut calls = Vec::new();
+    let (selected, fallback) = with_adapter_fallback(Some("NVIDIA"), |name| {
+        calls.push(name.map(str::to_owned));
+        match name {
+            Some(_) => bail!("requested adapter was not found"),
+            None => Ok(Backend::Vulkan),
+        }
+    })
+    .unwrap();
+    assert_eq!(selected, Backend::Vulkan);
+    assert_eq!(calls, [Some("NVIDIA".into()), None]);
+    assert_eq!(
+        fallback,
+        Some(AdapterFallback {
+            requested: "NVIDIA".into(),
+            reason: "requested adapter was not found".into(),
+        })
+    );
+}
+
+#[test]
+fn automatic_gpu_selection_is_used_when_no_name_was_requested() {
+    let mut calls = Vec::new();
+    let (selected, fallback) = with_adapter_fallback(None, |name| {
+        calls.push(name.map(str::to_owned));
+        Ok(Backend::Gl)
+    })
+    .unwrap();
+    assert_eq!(selected, Backend::Gl);
+    assert_eq!(calls, [None]);
+    assert_eq!(fallback, None);
+}
+
+#[test]
+fn failed_manual_and_automatic_adapter_attempts_keep_both_diagnostics() {
+    let error = with_adapter_fallback(Some("missing"), |name| -> Result<Backend> {
+        match name {
+            Some(_) => bail!("manual adapter failed"),
+            None => bail!("automatic adapter failed"),
+        }
+    })
+    .unwrap_err();
+    let message = format!("{error:#}");
+    assert!(message.contains("manual adapter failed"));
+    assert!(message.contains("automatic adapter failed"));
+}
+
+#[test]
 fn every_probe_attributes_a_native_interruption_to_only_its_own_backend() {
     for &backend in Backend::ALL {
         let root = tempfile::tempdir().unwrap();

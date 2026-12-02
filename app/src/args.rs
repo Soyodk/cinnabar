@@ -33,6 +33,7 @@ Options:
   --frame-cap <FPS>            Cap acceptance updates to 1-1000 FPS
   --render-mode <MODE>         vanilla, enhanced or shaderpack; CINNABAR_RENDER_MODE is the fallback
   --shader-pack <PATH>         Draw this Java shader pack (zip or folder) for the session only
+  --gpu-adapter <NAME>         Prefer an adapter name (case-insensitive substring; falls back to Auto)
   --hide-toasts                Developer builds: never draw toasts (join requests, achievements) in captures
   --fixed-time <TICKS>         Developer builds: draw at this time of day (0 = sunrise), ignoring the server clock
   --frame-time-counter <SECONDS>  Developer builds: freeze shader packs' frameTimeCounter (0 to <3600)
@@ -127,6 +128,8 @@ pub struct ClientArgs {
     /// Session-only shader pack, opened from this path instead of the saved selection;
     /// implies `render_mode == Some(RenderMode::ShaderPack)`.
     pub shader_pack: Option<PathBuf>,
+    /// Case-insensitive substring used to prefer one GPU adapter for this launch.
+    pub gpu_adapter: Option<String>,
     /// Toasts are never drawn (developer-control builds only), so an account's join requests
     /// or achievements cannot land in a capture.
     pub hide_toasts: bool,
@@ -169,6 +172,7 @@ impl Default for ClientArgs {
             gui_scale: None,
             render_mode: None,
             shader_pack: None,
+            gpu_adapter: None,
             hide_toasts: false,
             fixed_time: None,
             frame_time_counter_ms: None,
@@ -229,6 +233,9 @@ pub enum ArgsError {
 
     #[error("--shader-pack requires a non-empty path")]
     EmptyShaderPack,
+
+    #[error("--gpu-adapter requires a non-empty adapter name")]
+    EmptyGpuAdapter,
 
     #[error("--fixed-time must be a nonnegative integer tick count, got {0:?}")]
     InvalidFixedTime(String),
@@ -483,6 +490,18 @@ impl ClientArgs {
                     }
                     parsed.shader_pack = Some(PathBuf::from(value));
                 }
+                Some("--gpu-adapter") => {
+                    let value = next_value(&mut arguments, "--gpu-adapter")?
+                        .into_string()
+                        .map_err(|_| ArgsError::InvalidUtf8 {
+                            flag: "--gpu-adapter",
+                        })?;
+                    let value = value.trim();
+                    if value.is_empty() {
+                        return Err(ArgsError::EmptyGpuAdapter);
+                    }
+                    parsed.gpu_adapter = Some(value.to_owned());
+                }
                 Some("--hide-toasts") => parsed.hide_toasts = true,
                 Some("--fixed-time") => {
                     let value = next_value(&mut arguments, "--fixed-time")?
@@ -601,6 +620,7 @@ mod tests {
         assert_eq!(args.acceptance_seconds, None);
         assert_eq!(args.metrics_warmup_seconds, 0);
         assert_eq!(args.metrics_sample_seconds, None);
+        assert_eq!(args.gpu_adapter, None);
         assert!(!args.auto_fly);
         assert!(!args.force_vsync);
         assert!(!args.no_vsync);
@@ -711,6 +731,26 @@ mod tests {
     }
 
     #[test]
+    fn parses_manual_gpu_adapter_name_and_rejects_empty_value() {
+        let ParseOutcome::Run(args) =
+            ClientArgs::parse_from(["client", "--gpu-adapter", "  NVIDIA RTX  "]).unwrap()
+        else {
+            panic!("expected run args")
+        };
+        assert_eq!(args.gpu_adapter.as_deref(), Some("NVIDIA RTX"));
+        assert_eq!(
+            ClientArgs::parse_from(["client", "--gpu-adapter", "  "]).unwrap_err(),
+            ArgsError::EmptyGpuAdapter
+        );
+        assert_eq!(
+            ClientArgs::parse_from(["client", "--gpu-adapter"]).unwrap_err(),
+            ArgsError::MissingValue {
+                flag: "--gpu-adapter"
+            }
+        );
+    }
+
+    #[test]
     fn help_documents_all_acceptance_flags() {
         assert_eq!(
             ClientArgs::parse_from(["client", "--help"]).unwrap(),
@@ -727,6 +767,7 @@ mod tests {
             "--vsync",
             "--no-vsync",
             "--frame-cap",
+            "--gpu-adapter",
             "--full-view-teleport-gate",
             "--require-transparent-presentation",
             "--transparent-witness-request",

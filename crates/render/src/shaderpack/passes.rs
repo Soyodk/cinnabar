@@ -24,6 +24,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use wgpu::{CommandEncoder, Device, Queue, TextureFormat, TextureView};
 
+/// WebGPU supports at most eight color attachments in a render pass.
+const MAX_RENDER_ATTACHMENTS: usize = 8;
+
 /// Per-view values the geometry draws need beyond the frame's uniforms.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DrawContext {
@@ -891,33 +894,48 @@ fn run_step(
             debug_assert!(!is_compute(pack, step));
             let mut size = None;
             let mut consistent = true;
-            let attachments: Vec<_> = if matches!(program.pipeline, ProgramPipeline::StoreOnly(_)) {
-                size = Some(targets.screen_size);
-                vec![load_attachment(&targets.screen.view)]
-            } else {
-                program
-                    .color_targets
-                    .iter()
-                    .enumerate()
-                    .map(|(location, present)| {
-                        if !present {
-                            return None;
-                        }
-                        let (view, extent) = if program.group == ProgramGroup::Final {
-                            if location != 0 {
-                                return None;
-                            }
-                            (&targets.screen.view, targets.screen_size)
-                        } else {
-                            let (index, alt) = step.writes.get(location).copied().flatten()?;
-                            let buffer = targets.buffers[index as usize].as_ref()?;
-                            (&buffer.attachment[buffer.side(alt)], buffer.size)
-                        };
-                        consistent &= *size.get_or_insert(extent) == extent;
-                        load_attachment(view)
-                    })
-                    .collect()
+            let store_only = matches!(program.pipeline, ProgramPipeline::StoreOnly(_));
+            let Some(attachment_count) =
+                color_attachment_count(program.color_targets.len(), store_only)
+            else {
+                if skipped.insert(program.name.clone()) {
+                    bevy::log::warn!(
+                        target: "cinnabar::shaderpack",
+                        pack = %pack.name, program = %program.name,
+                        "skipped: render pass exceeds the maximum number of color attachments"
+                    );
+                }
+                return;
             };
+            let mut attachments: [Option<wgpu::RenderPassColorAttachment<'_>>;
+                MAX_RENDER_ATTACHMENTS] = std::array::from_fn(|_| None);
+            if store_only {
+                size = Some(targets.screen_size);
+                attachments[0] = load_attachment(&targets.screen.view);
+            } else {
+                for (location, present) in program.color_targets.iter().enumerate() {
+                    if !present {
+                        continue;
+                    }
+                    let (view, extent) = if program.group == ProgramGroup::Final {
+                        if location != 0 {
+                            continue;
+                        }
+                        (&targets.screen.view, targets.screen_size)
+                    } else {
+                        let Some((index, alt)) = step.writes.get(location).copied().flatten()
+                        else {
+                            continue;
+                        };
+                        let Some(buffer) = targets.buffers[index as usize].as_ref() else {
+                            continue;
+                        };
+                        (&buffer.attachment[buffer.side(alt)], buffer.size)
+                    };
+                    consistent &= *size.get_or_insert(extent) == extent;
+                    attachments[location] = load_attachment(view);
+                }
+            }
             let Some(extent) = size.filter(|_| consistent) else {
                 if skipped.insert(program.name.clone()) {
                     bevy::log::warn!(
@@ -931,7 +949,7 @@ fn run_step(
             let mut render = pass_with_timestamps(
                 encoder,
                 &program.name,
-                &attachments,
+                &attachments[..attachment_count],
                 None,
                 timestamps.and_then(|timestamps| timestamps.shaderpack_render_pass(stage)),
             );
@@ -961,6 +979,12 @@ fn run_step(
     }
 }
 
+/// Returns the number of attachment slots while keeping StoreOnly's single target explicit.
+fn color_attachment_count(target_count: usize, store_only: bool) -> Option<usize> {
+    let count = if store_only { 1 } else { target_count };
+    (count <= MAX_RENDER_ATTACHMENTS).then_some(count)
+}
+
 #[cfg(test)]
 mod atlas_tests {
     use super::*;
@@ -982,5 +1006,23 @@ mod atlas_tests {
             context.atlas_size(DrawKind::Effect(Effect::Particles)),
             [512; 2]
         );
+    }
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::{MAX_RENDER_ATTACHMENTS, color_attachment_count};
+
+    #[test]
+    fn fixed_attachment_storage_covers_the_webgpu_limit_and_rejects_overflow() {
+        assert_eq!(
+            color_attachment_count(MAX_RENDER_ATTACHMENTS, false),
+            Some(8)
+        );
+        assert_eq!(
+            color_attachment_count(MAX_RENDER_ATTACHMENTS + 1, false),
+            None
+        );
+        assert_eq!(color_attachment_count(0, true), Some(1));
     }
 }

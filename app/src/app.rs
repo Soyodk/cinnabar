@@ -547,6 +547,7 @@ pub fn run(args: args::ClientArgs) -> Result<()> {
         pipeline_cache_dir,
         video_override: saved_settings.graphics_api(),
         graphics_api_revision: saved_settings.graphics_api_revision(),
+        gpu_adapter: args.gpu_adapter.clone(),
     };
     let plugins = DefaultPlugins
         .set(WindowPlugin {

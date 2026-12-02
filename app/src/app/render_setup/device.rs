@@ -173,10 +173,15 @@ fn has_dx12(_: &wgpu::Instance) -> bool {
     false
 }
 
-/// Reads the adapter-name restriction shared by all backend probes.
-pub(super) fn requested_adapter_name(settings: &WgpuSettings) -> Option<String> {
-    std::env::var("WGPU_ADAPTER_NAME")
-        .ok()
+/// Resolves the adapter-name restriction shared by all backend probes, preferring the CLI.
+pub(super) fn requested_adapter_name(
+    settings: &WgpuSettings,
+    command_line: Option<&str>,
+    environment: Option<String>,
+) -> Option<String> {
+    command_line
+        .map(str::to_owned)
+        .or(environment)
         .or_else(|| settings.adapter_name.clone())
 }
 

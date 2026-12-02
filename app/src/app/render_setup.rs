@@ -38,6 +38,7 @@ pub(super) struct RendererSetup {
     pub pipeline_cache_dir: std::path::PathBuf,
     pub graphics_api_revision: u64,
     pub video_override: Option<launcher::graphics_backend::Backend>,
+    pub gpu_adapter: Option<String>,
 }
 
 impl bevy::prelude::Plugin for RendererSetup {
@@ -50,6 +51,7 @@ impl bevy::prelude::Plugin for RendererSetup {
             &self.data_root,
             self.video_override,
             self.graphics_api_revision,
+            self.gpu_adapter.as_deref(),
             settings,
         );
         install_result(app, result);

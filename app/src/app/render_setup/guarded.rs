@@ -11,7 +11,7 @@ use super::device::{
 };
 use super::selection::{
     Candidate, VideoFallback, eligible, probe_backend, rank, summary, try_candidates,
-    with_recovery, with_video_fallback,
+    with_adapter_fallback, with_recovery, with_video_fallback,
 };
 use anyhow::{Context, Result};
 use bevy::{
@@ -59,6 +59,7 @@ pub(super) fn render_plugin(
     root: &Path,
     video: Option<Backend>,
     graphics_api_revision: u64,
+    gpu_adapter: Option<&str>,
     settings: WgpuSettings,
 ) -> Result<RenderPlugin> {
     let mut guard = StartupGuard::open(root)?;
@@ -92,121 +93,155 @@ pub(super) fn render_plugin(
     let environment =
         std::env::var_os("WGPU_BACKEND").map(|_| backends(settings.backends.unwrap_or_default()));
     let defaults = platform.backends();
-    let requested_name = requested_adapter_name(&settings);
+    let requested_name = requested_adapter_name(
+        &settings,
+        gpu_adapter,
+        std::env::var("WGPU_ADAPTER_NAME").ok(),
+    );
+    if let Some(name) = requested_name.as_deref() {
+        log(format_args!("Renderer GPU adapter request: {name:?}"));
+    }
     let software = force_fallback(&settings);
     let crashed = guard.recovery.crashed_choice();
     let automatic = candidates(defaults, &supported, None, None, &[]);
-    let ((creation, chosen), fallback) = with_video_fallback(
-        environment.is_some(),
-        video,
-        crashed,
-        &automatic,
-        |video, excluded| {
-            let explicit = environment.is_some() || video.is_some();
-            let allowed = candidates(
-                defaults,
-                &supported,
-                environment.as_deref(),
+    let ((creation, chosen, fallback), adapter_fallback) = with_adapter_fallback(
+        requested_name.as_deref(),
+        |adapter_name| {
+            let ((creation, chosen), fallback) = with_video_fallback(
+                environment.is_some(),
                 video,
-                excluded,
-            );
-            with_recovery(&mut guard, &allowed, explicit, |guard| {
-                let failed = guard.recovery.failed_backends();
-                let order = candidates(&allowed, &allowed, environment.as_deref(), video, failed);
-                log(format_args!(
-                    "Renderer trying {order:?} (allowed {allowed:?}; excluded after renderer failures: {failed:?})"
-                ));
-                let mut adapters = Vec::new();
-                let mut failures = Vec::new();
-                for backend in order {
-                    let found = probe_backend(guard, backend, explicit, || {
-                        let compiler = dx12_shader_compiler.borrow().clone();
+                crashed,
+                &automatic,
+                |video, excluded| {
+                    let explicit = environment.is_some() || video.is_some();
+                    let allowed = candidates(
+                        defaults,
+                        &supported,
+                        environment.as_deref(),
+                        video,
+                        excluded,
+                    );
+                    with_recovery(&mut guard, &allowed, explicit, |guard| {
+                        let failed = guard.recovery.failed_backends();
+                        let order =
+                            candidates(&allowed, &allowed, environment.as_deref(), video, failed);
                         log(format_args!(
-                            "Renderer probing {backend:?}; DX12 shader compiler: {compiler:?}"
+                            "Renderer trying {order:?} (allowed {allowed:?}; excluded after renderer failures: {failed:?})"
                         ));
-                        let create = |compiler| backend_instance(app, backend, &settings, compiler);
-                        let mut instance = create(compiler.clone());
-                        if dxc_failed(backend, &compiler, &instance) {
-                            log(format_args!(
-                                "Renderer could not load DX12 with {compiler:?}; using FXC"
-                            ));
-                            *dx12_shader_compiler.borrow_mut() = wgpu::Dx12Compiler::Fxc;
-                            instance = create(wgpu::Dx12Compiler::Fxc);
-                        }
-                        let mut native =
-                            bevy::tasks::block_on(instance.enumerate_adapters(flags(backend)));
-                        let current = dx12_shader_compiler.borrow().clone();
-                        if let Some(legacy) = render::device_settings::adapter_requiring_fxc(
-                            &current,
-                            native.iter().map(wgpu::Adapter::get_info),
-                        ) {
-                            log(format_args!(
-                                "Renderer DX12 shader compiler: FXC, since {} driver {} loses the device with DXC",
-                                legacy.name, legacy.driver
-                            ));
-                            *dx12_shader_compiler.borrow_mut() = wgpu::Dx12Compiler::Fxc;
-                            instance = create(wgpu::Dx12Compiler::Fxc);
-                            native =
-                                bevy::tasks::block_on(instance.enumerate_adapters(flags(backend)));
-                        }
-                        let mut found = Vec::new();
-                        for adapter in native {
-                            if let Err(error) = meets_requirements(&adapter) {
-                                failures.push(format!(
-                                    "{} ({backend:?}): {error:#}",
-                                    adapter.get_info().name
-                                ));
+                        let mut adapters = Vec::new();
+                        let mut failures = Vec::new();
+                        let mut adapter_names = Vec::new();
+                        for backend in order {
+                            let found = probe_backend(guard, backend, explicit, || {
+                                let compiler = dx12_shader_compiler.borrow().clone();
                                 log(format_args!(
-                                    "Renderer skipping incompatible adapter {:?}: {error:#}",
-                                    adapter.get_info()
+                                    "Renderer probing {backend:?}; DX12 shader compiler: {compiler:?}"
                                 ));
-                                continue;
+                                let create =
+                                    |compiler| backend_instance(app, backend, &settings, compiler);
+                                let mut instance = create(compiler.clone());
+                                if dxc_failed(backend, &compiler, &instance) {
+                                    log(format_args!(
+                                        "Renderer could not load DX12 with {compiler:?}; using FXC"
+                                    ));
+                                    *dx12_shader_compiler.borrow_mut() = wgpu::Dx12Compiler::Fxc;
+                                    instance = create(wgpu::Dx12Compiler::Fxc);
+                                }
+                                let mut native = bevy::tasks::block_on(
+                                    instance.enumerate_adapters(flags(backend)),
+                                );
+                                let current = dx12_shader_compiler.borrow().clone();
+                                if let Some(legacy) = render::device_settings::adapter_requiring_fxc(
+                                    &current,
+                                    native.iter().map(wgpu::Adapter::get_info),
+                                ) {
+                                    log(format_args!(
+                                        "Renderer DX12 shader compiler: FXC, since {} driver {} loses the device with DXC",
+                                        legacy.name, legacy.driver
+                                    ));
+                                    *dx12_shader_compiler.borrow_mut() = wgpu::Dx12Compiler::Fxc;
+                                    instance = create(wgpu::Dx12Compiler::Fxc);
+                                    native = bevy::tasks::block_on(
+                                        instance.enumerate_adapters(flags(backend)),
+                                    );
+                                }
+                                let mut found = Vec::new();
+                                for adapter in native {
+                                    adapter_names.push(adapter.get_info().name.clone());
+                                    if let Err(error) = meets_requirements(&adapter) {
+                                        failures.push(format!(
+                                            "{} ({backend:?}): {error:#}",
+                                            adapter.get_info().name
+                                        ));
+                                        log(format_args!(
+                                            "Renderer skipping incompatible adapter {:?}: {error:#}",
+                                            adapter.get_info()
+                                        ));
+                                        continue;
+                                    }
+                                    let candidate = Candidate {
+                                        backend,
+                                        identity: identity(&adapter),
+                                        device_type: adapter.get_info().device_type,
+                                        native: (instance.clone(), adapter),
+                                    };
+                                    if eligible(
+                                        &candidate,
+                                        platform,
+                                        adapter_name,
+                                        software,
+                                        explicit,
+                                    ) {
+                                        found.push(candidate);
+                                    }
+                                }
+                                Ok(found)
+                            });
+                            match found {
+                                Ok(found) => adapters.extend(found),
+                                Err(error) => {
+                                    failures.push(format!("{backend:?}: {error:#}"));
+                                    log(format_args!(
+                                        "Renderer {backend:?} probe failed: {error:#}"
+                                    ));
+                                }
                             }
-                            let candidate = Candidate {
-                                backend,
-                                identity: identity(&adapter),
-                                device_type: adapter.get_info().device_type,
-                                native: (instance.clone(), adapter),
+                        }
+                        if let Some(requested) = adapter_name
+                            && adapters.is_empty()
+                        {
+                            let enumerated = if adapter_names.is_empty() {
+                                "none".to_owned()
+                            } else {
+                                adapter_names.join(", ")
                             };
-                            if eligible(
-                                &candidate,
-                                platform,
-                                requested_name.as_deref(),
-                                software,
-                                explicit,
-                            ) {
-                                found.push(candidate);
+                            failures.push(format!(
+                                "GPU adapter request {requested:?} matched no usable adapter; enumerated adapters: {enumerated}"
+                            ));
+                        }
+                        rank(&mut adapters, platform, settings.power_preference);
+                        try_candidates(adapters, guard, explicit, |candidate| {
+                            let backend = candidate.backend;
+                            let compiler = dx12_shader_compiler.borrow().clone();
+                            let (instance, adapter) =
+                                fxc_on_warp(app, &settings, &compiler, candidate)?;
+                            bevy::tasks::block_on(create_renderer(instance, adapter, &settings))
+                                .map(|creation| (creation, backend))
+                        })
+                        .with_context(|| {
+                            if failures.is_empty() {
+                                "No compatible graphics adapter could be initialized".to_owned()
+                            } else {
+                                format!(
+                                    "Graphics adapters lack required capabilities: {}",
+                                    failures.join("; ")
+                                )
                             }
-                        }
-                        Ok(found)
-                    });
-                    match found {
-                        Ok(found) => adapters.extend(found),
-                        Err(error) => {
-                            failures.push(format!("{backend:?}: {error:#}"));
-                            log(format_args!("Renderer {backend:?} probe failed: {error:#}"));
-                        }
-                    }
-                }
-                rank(&mut adapters, platform, settings.power_preference);
-                try_candidates(adapters, guard, explicit, |candidate| {
-                    let backend = candidate.backend;
-                    let compiler = dx12_shader_compiler.borrow().clone();
-                    let (instance, adapter) = fxc_on_warp(app, &settings, &compiler, candidate)?;
-                    bevy::tasks::block_on(create_renderer(instance, adapter, &settings))
-                        .map(|creation| (creation, backend))
-                })
-                .with_context(|| {
-                    if failures.is_empty() {
-                        "No compatible graphics adapter could be initialized".to_owned()
-                    } else {
-                        format!(
-                            "Graphics adapters lack required capabilities: {}",
-                            failures.join("; ")
-                        )
-                    }
-                })
-            })
+                        })
+                    })
+                },
+            )?;
+            Ok((creation, chosen, fallback))
         },
     )?;
     log(format_args!(
@@ -214,8 +249,18 @@ pub(super) fn render_plugin(
         summary(environment.as_deref(), video, chosen, fallback.as_ref())
     ));
     install_guard(app, guard);
-    if let Some(fallback) = fallback {
-        install_notice(app, notice(&fallback, chosen, platform));
+    let mut notices = Vec::new();
+    if let Some(fallback) = fallback.as_ref() {
+        notices.push(notice(fallback, chosen, platform));
+    }
+    if let Some(fallback) = adapter_fallback {
+        notices.push(format!(
+            "GPU adapter {:?} could not be used, so automatic GPU selection was used instead. Reason: {}",
+            fallback.requested, fallback.reason
+        ));
+    }
+    if !notices.is_empty() {
+        install_notice(app, notices.join(" "));
     }
     Ok(RenderPlugin {
         render_creation: creation,

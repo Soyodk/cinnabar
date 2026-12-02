@@ -13,6 +13,44 @@ pub(super) struct VideoFallback {
     pub reason: String,
 }
 
+/// A requested physical adapter could not start, so automatic adapter choice was used.
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct AdapterFallback {
+    pub requested: String,
+    pub reason: String,
+}
+
+/// Tries a requested adapter first, then automatic hardware selection without changing the API.
+pub(super) fn with_adapter_fallback<T>(
+    requested: Option<&str>,
+    mut attempt: impl FnMut(Option<&str>) -> Result<T>,
+) -> Result<(T, Option<AdapterFallback>)> {
+    let Some(requested) = requested else {
+        return attempt(None).map(|renderer| (renderer, None));
+    };
+    match attempt(Some(requested)) {
+        Ok(renderer) => Ok((renderer, None)),
+        Err(error) => {
+            let reason = format!("{error:#}");
+            log(format_args!(
+                "WARNING: GPU adapter {requested:?} cannot be used: {reason}; trying automatic GPU selection"
+            ));
+            let renderer = attempt(None).with_context(|| {
+                format!(
+                    "GPU adapter {requested:?} cannot be used ({reason}), and automatic GPU selection also failed"
+                )
+            })?;
+            Ok((
+                renderer,
+                Some(AdapterFallback {
+                    requested: requested.to_owned(),
+                    reason,
+                }),
+            ))
+        }
+    }
+}
+
 /// Tries a saved Video choice, then Auto without that API for this launch; the environment is
 /// strict. A `crashed` choice is skipped until the setting changes. A choice with no other
 /// `automatic` API to fall back to is always tried. `attempt` receives the Video choice and the

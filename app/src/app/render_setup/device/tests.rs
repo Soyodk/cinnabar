@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn command_line_adapter_name_overrides_environment_and_wgpu_settings() {
+    let settings = WgpuSettings {
+        adapter_name: Some("settings GPU".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        requested_adapter_name(&settings, Some("CLI GPU"), Some("environment GPU".into())),
+        Some("CLI GPU".into())
+    );
+    assert_eq!(
+        requested_adapter_name(&settings, None, Some("environment GPU".into())),
+        Some("environment GPU".into())
+    );
+    assert_eq!(
+        requested_adapter_name(&settings, None, None),
+        Some("settings GPU".into())
+    );
+}
+
+#[test]
 fn release_indirect_validation_follows_the_selected_backend() {
     let configured = wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL
         | wgpu::InstanceFlags::DEBUG
