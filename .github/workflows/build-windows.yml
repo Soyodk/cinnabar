@@ -1,0 +1,72 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches:
+      - dev
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Build Cinnabar Windows installer
+    runs-on: windows-2025
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_BUILD_DIR: "{workspace-root}/target"
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_DEBUG: "line-tables-only"
+      CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: "packed"
+      CARGO_PROFILE_RELEASE_STRIP: "debuginfo"
+    steps:
+      - name: Get source code
+        uses: actions/checkout@v6
+
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: rustup toolchain install
+
+      - name: Install Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Install WiX, ImageMagick and make
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          & "$env:USERPROFILE\.dotnet\tools\wix.exe" extension add -g WixToolset.BootstrapperApplications.wixext/5.0.2
+          choco install imagemagick --no-progress -y
+          if (-not (Get-Command make -ErrorAction SilentlyContinue)) { choco install make --no-progress -y }
+          $magick = Get-ChildItem "$env:ProgramFiles\ImageMagick*" -Directory | Select-Object -First 1
+          if (-not $magick) { throw "ImageMagick install directory not found" }
+          Add-Content $env:GITHUB_PATH $magick.FullName
+          Add-Content $env:GITHUB_PATH "$env:USERPROFILE\.dotnet\tools"
+          Add-Content $env:GITHUB_PATH "$env:ProgramData\chocolatey\bin"
+
+      - name: Compile Cinnabar binaries
+        shell: bash
+        run: make package-binaries
+
+      - name: Create Windows installer EXE
+        shell: pwsh
+        run: ./packaging/windows/build-installer.ps1 -Root "$env:GITHUB_WORKSPACE"
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: cinnabar-windows-x64
+          path: |
+            .local/dist/windows-release/Cinnabar-*-x64-setup.exe
+            .local/dist/windows-release/Cinnabar-*-x64.msi
+            .local/dist/windows-release/Cinnabar-*-x64-machine.msi
+          if-no-files-found: error
+          retention-days: 14
