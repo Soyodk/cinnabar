@@ -808,7 +808,7 @@ fn build_translation(
         let shadowcomp = (runnable.len() + geometry.len()..programs.len())
             .map(|program| PassStep {
                 program,
-                read_alt: 0,
+                read_alt: frame.shadowcomp_alt,
                 writes: vec![],
                 mipmaps: vec![],
                 mipmapped: 0,

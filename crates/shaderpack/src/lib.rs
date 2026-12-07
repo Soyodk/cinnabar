@@ -72,7 +72,7 @@ pub use diagnostics::{Diagnostic, Phase, SourceLocation};
 pub use discover::{DiscoveredPack, PACK_ARCHIVE_EXTENSIONS, discover_packs};
 pub use environment::{Environment, GpuVendor, HostOs};
 pub use expr::{BinaryOp, Expr, ExprError, UnaryOp};
-pub use flips::{FlipPass, pass_flips};
+pub use flips::{FlipPass, pass_flips, pre_stage_flips};
 pub use geometry::{
     GEOMETRY_BINDINGS, GEOMETRY_GROUP, GeometryEmulation, GeometryField, geometry_vertex_compute,
 };

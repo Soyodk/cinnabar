@@ -215,7 +215,8 @@ fn buffer_sizes_absolute_relative_and_malformed() {
 fn flip_rules_and_malformed() {
     let properties = parse(
         "flip.composite2.colortex3 = true\nflip.deferred.colortex1=false\n\
-         flip.composite3.colortex4 = maybe\nflip.composite4 = true\n",
+         flip.composite3.colortex4 = maybe\nflip.composite4 = true\n\
+         flip.prepare_pre.colortex0=true\n",
     );
     assert_eq!(
         properties.flips,
@@ -229,6 +230,11 @@ fn flip_rules_and_malformed() {
                 program: "deferred".to_owned(),
                 buffer: "colortex1".to_owned(),
                 flip: false,
+            },
+            FlipRule {
+                program: "prepare_pre".to_owned(),
+                buffer: "colortex0".to_owned(),
+                flip: true,
             },
         ]
     );

@@ -3,8 +3,9 @@
 `PackSource` loads text and bounded binary assets from a folder, ZIP archive or memory.
 `ShaderPack` discovers options, dimension mappings and shader programs, and parses
 `shaders.properties` under a caller-supplied `Environment` and option values, typing
-program enable rules, buffer sizes, flips, scales, custom texture bindings, custom images
-and custom uniform and variable definitions; other keys stay as raw entries.
+program enable rules, buffer sizes, per-program and stage-pre flips, scales, custom texture
+bindings, custom images and custom uniform and variable definitions; other keys stay as raw
+entries.
 `CustomUniforms` evaluates the custom uniform and variable expressions each frame as Iris
 does (types, built-in functions, `smooth` state). `option_menu` models Iris's option
 screens and profiles and reads and writes Iris option files.

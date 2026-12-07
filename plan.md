@@ -2696,6 +2696,8 @@ Flathub submission remain incomplete.
   Bedrock→Java mappings. The Shaders settings tab offers pack import, reload, load status
   and a Shader Pack Settings screen. Video links to Shaders and shows its renderer switch
   only when Enhanced is available.
+  The frame planner applies `shadowcomp_pre`, `prepare_pre`, `deferred_pre` and
+  `composite_pre` flips at stage boundaries, including when a stage has no passes.
   Triangle geometry shaders have compute expansion and an emitted-vertex reader;
   unsupported programs leave diagnostics in the pack status while supported passes run.
   Acceptance of this path remains incomplete. Other geometry topologies, interface blocks,
@@ -2704,8 +2706,8 @@ Flathub submission remain incomplete.
   Incomplete: comma expressions containing void calls; per-sample (`sample`) varying
   interpolation, which translation drops; full
   GLSL preprocessing compatibility; in-game acceptance across packs and platforms (Metal is
-  unverified); stage pre-flips (`flip.<stage>_pre.<buffer>`) and Iris's explicit-flip
-  ordering; drawing the solid hand's glint before deferred passes; geometry-host composition
+  unverified); `begin_pre` flips and Iris's explicit-flip ordering;
+  drawing the solid hand's glint before deferred passes; geometry-host composition
   of celestial layers, effects without depth writes and private-depth first-person scenes,
   which keep the native scene copy; legacy leather colour masks, dissolve pairs, beacon
   beams and additive rays, which keep native composition; autofocus on cutout
@@ -2722,8 +2724,8 @@ Flathub submission remain incomplete.
   stage-local type and constant resolution, equivalent array declaration matching and
   isolation from unrelated stage globals. Whole boolean uniform arrays and partially
   indexed rows still need logical value conversion.
-  Incomplete: in-game acceptance across packs and platforms (Metal is unverified); stage
-  pre-flips (`flip.<stage>_pre.<buffer>`) and Iris's explicit-flip ordering; drawing the
+  Incomplete: in-game acceptance across packs and platforms (Metal is unverified); `begin_pre`
+  flips and Iris's explicit-flip ordering; drawing the
   solid hand's glint before deferred passes; geometry-host composition of celestial layers,
   effects without depth writes and private-depth first-person scenes, which keep the native
   scene copy; actor colour masks, multitexture materials, dissolve pairs, beacon beams and
