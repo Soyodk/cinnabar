@@ -248,7 +248,7 @@ pub(crate) fn color_buffer_of(name: &str) -> Option<u32> {
 /// programs in frame order.
 pub(crate) fn plan_frame(
     programs: &[PlannedProgram],
-    flips: &[FlipRule],
+    rules: &[FlipRule],
 ) -> Result<FramePlan, String> {
     for program in programs {
         program.validate()?;
@@ -266,7 +266,7 @@ pub(crate) fn plan_frame(
                 .fold(0, |mask, b| mask | (1 << b)),
         })
         .collect();
-    let flips = shaderpack::pass_flips(&passes, flips);
+    let flips = shaderpack::pass_flips(&passes, rules);
     // The side each buffer reads, and per side the mip chains generated so far.
     type State = (u32, [u32; 2]);
     let step = |index: usize, program: &PlannedProgram, (flipped, mips): &mut State| {
@@ -292,9 +292,9 @@ pub(crate) fn plan_frame(
             mipmapped: BufferReads::new(read_alt, *mips).mipmapped,
         }
     };
-    let shadowcomp_alt = shaderpack::pre_stage_flips("shadowcomp", flips);
+    let shadowcomp_alt = shaderpack::pre_stage_flips("shadowcomp", rules);
     let mut state: State = (shadowcomp_alt, [0; 2]);
-    state.0 ^= shaderpack::pre_stage_flips("prepare", flips);
+    state.0 ^= shaderpack::pre_stage_flips("prepare", rules);
     let mut scene = state;
     let mut prepare = vec![];
     let mut post = vec![];
@@ -303,7 +303,7 @@ pub(crate) fn plan_frame(
     let mut composite_pre_applied = false;
     for (index, program) in programs.iter().enumerate() {
         if program.group == ProgramGroup::Deferred && !deferred_pre_applied {
-            state.0 ^= shaderpack::pre_stage_flips("deferred", flips);
+            state.0 ^= shaderpack::pre_stage_flips("deferred", rules);
             deferred_pre_applied = true;
         }
         let geometry_done = !matches!(
@@ -312,7 +312,7 @@ pub(crate) fn plan_frame(
         );
         if geometry_done && translucent.is_none() {
             if !deferred_pre_applied {
-                state.0 ^= shaderpack::pre_stage_flips("deferred", flips);
+                state.0 ^= shaderpack::pre_stage_flips("deferred", rules);
                 deferred_pre_applied = true;
             }
             translucent = Some((post.len(), state));
@@ -320,7 +320,7 @@ pub(crate) fn plan_frame(
         if matches!(program.group, ProgramGroup::Composite | ProgramGroup::Final)
             && !composite_pre_applied
         {
-            state.0 ^= shaderpack::pre_stage_flips("composite", flips);
+            state.0 ^= shaderpack::pre_stage_flips("composite", rules);
             composite_pre_applied = true;
         }
         let s = step(index, program, &mut state);
@@ -333,13 +333,13 @@ pub(crate) fn plan_frame(
         }
     }
     if !deferred_pre_applied {
-        state.0 ^= shaderpack::pre_stage_flips("deferred", flips);
+        state.0 ^= shaderpack::pre_stage_flips("deferred", rules);
     }
     if translucent.is_none() {
         translucent = Some((post.len(), state));
     }
     if !composite_pre_applied {
-        state.0 ^= shaderpack::pre_stage_flips("composite", flips);
+        state.0 ^= shaderpack::pre_stage_flips("composite", rules);
     }
     let (composite_start, (translucent_alt, translucent_mips)) =
         translucent.unwrap_or((post.len(), state));
