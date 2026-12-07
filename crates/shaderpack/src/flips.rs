@@ -1,10 +1,11 @@
-//! Iris's ping-pong flips of full-screen passes, and the `texture.<stage>.colortexN`
-//! bindings an earlier flip in the stage releases.
+//! Iris's ping-pong flips of full-screen passes and stage boundaries, plus the
+//! `texture.<stage>.colortexN` bindings an earlier in-stage flip releases.
 
 use crate::buffers::{BufferId, MAX_COLOR_BUFFERS, canonical_sampler_name};
 use crate::programs::{ProgramGroup, ProgramKind};
 use crate::properties::{FlipRule, ShaderProperties};
 use crate::translate::ProgramTranslation;
+use std::collections::{HashMap, HashSet};
 
 /// A full-screen pass as flip planning sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,20 +23,31 @@ pub struct FlipPass<'a> {
 /// every `flip.<program>.<buffer>=true`. A program's compute dispatches run before its draw,
 /// so its rules apply after the draw. `final` writes the screen and flips nothing.
 pub fn pass_flips(passes: &[FlipPass<'_>], rules: &[FlipRule]) -> Vec<u32> {
+    let rendered: HashSet<&str> = passes
+        .iter()
+        .filter(|pass| pass.kind == ProgramKind::Render)
+        .map(|pass| pass.name)
+        .collect();
+    let mut rules_by_program: HashMap<&str, Vec<&FlipRule>> = HashMap::new();
+    for rule in rules {
+        rules_by_program
+            .entry(rule.program.as_str())
+            .or_default()
+            .push(rule);
+    }
     passes
         .iter()
         .map(|pass| {
             if pass.group == ProgramGroup::Final {
                 return 0;
             }
-            let finishes_pass = pass.kind == ProgramKind::Render
-                || !passes
-                    .iter()
-                    .any(|next| next.name == pass.name && next.kind == ProgramKind::Render);
+            let finishes_pass = pass.kind == ProgramKind::Render || !rendered.contains(&pass.name);
             let mut flip = pass.writes;
-            for rule in rules
-                .iter()
-                .filter(|r| finishes_pass && r.program == pass.name)
+            for rule in rules_by_program
+                .get(&pass.name)
+                .into_iter()
+                .flatten()
+                .filter(|_| finishes_pass)
             {
                 if let Some(BufferId::Color(b)) = BufferId::parse(&rule.buffer)
                     && b < MAX_COLOR_BUFFERS
@@ -50,6 +62,20 @@ pub fn pass_flips(passes: &[FlipPass<'_>], rules: &[FlipRule]) -> Vec<u32> {
             flip
         })
         .collect()
+}
+
+/// Buffers Iris flips once before a texture stage begins.
+///
+/// The `<stage>_pre` rules are distinct from per-program flips and only `true` entries flip.
+pub fn pre_stage_flips(stage: &str, rules: &[FlipRule]) -> u32 {
+    rules
+        .iter()
+        .filter(|rule| rule.program.strip_suffix("_pre") == Some(stage) && rule.flip)
+        .filter_map(|rule| match BufferId::parse(&rule.buffer) {
+            Some(BufferId::Color(index)) if index < MAX_COLOR_BUFFERS => Some(1 << index),
+            _ => None,
+        })
+        .fold(0, |flips, bit| flips | bit)
 }
 
 /// Per pass of `passes`, bit per colour buffer an earlier pass of the same stage flipped,
@@ -149,4 +175,31 @@ pub(crate) fn samples_released_override(
             })
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flip(program: &str, buffer: &str, flip: bool) -> FlipRule {
+        FlipRule {
+            program: program.to_owned(),
+            buffer: buffer.to_owned(),
+            flip,
+        }
+    }
+
+    #[test]
+    fn stage_pre_flips_only_apply_true_color_buffer_rules() {
+        let rules = [
+            flip("prepare_pre", "colortex2", true),
+            flip("prepare_pre", "gaux2", false),
+            flip("prepare_pre", "shadowcolor0", true),
+            flip("deferred_pre", "colortex3", true),
+        ];
+
+        assert_eq!(pre_stage_flips("prepare", &rules), 1 << 2);
+        assert_eq!(pre_stage_flips("deferred", &rules), 1 << 3);
+        assert_eq!(pre_stage_flips("composite", &rules), 0);
+    }
 }

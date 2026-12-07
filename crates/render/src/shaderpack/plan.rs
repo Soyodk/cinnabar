@@ -160,6 +160,8 @@ impl PassStep {
 /// The passes of one frame around the geometry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FramePlan {
+    /// Buffers shadow-composite compute passes sample after `shadowcomp_pre`.
+    pub shadowcomp_alt: u32,
     /// `prepare*` passes, before the scene.
     pub prepare: Vec<PassStep>,
     /// Bit per buffer: the side the sky, opaque geometry (or the scene copy) write (the
@@ -290,18 +292,36 @@ pub(crate) fn plan_frame(
             mipmapped: BufferReads::new(read_alt, *mips).mipmapped,
         }
     };
-    let mut state: State = (0, [0; 2]);
+    let shadowcomp_alt = shaderpack::pre_stage_flips("shadowcomp", flips);
+    let mut state: State = (shadowcomp_alt, [0; 2]);
+    state.0 ^= shaderpack::pre_stage_flips("prepare", flips);
     let mut scene = state;
     let mut prepare = vec![];
     let mut post = vec![];
     let mut translucent = None;
+    let mut deferred_pre_applied = false;
+    let mut composite_pre_applied = false;
     for (index, program) in programs.iter().enumerate() {
+        if program.group == ProgramGroup::Deferred && !deferred_pre_applied {
+            state.0 ^= shaderpack::pre_stage_flips("deferred", flips);
+            deferred_pre_applied = true;
+        }
         let geometry_done = !matches!(
             program.group,
             ProgramGroup::Prepare | ProgramGroup::Deferred
         );
         if geometry_done && translucent.is_none() {
+            if !deferred_pre_applied {
+                state.0 ^= shaderpack::pre_stage_flips("deferred", flips);
+                deferred_pre_applied = true;
+            }
             translucent = Some((post.len(), state));
+        }
+        if matches!(program.group, ProgramGroup::Composite | ProgramGroup::Final)
+            && !composite_pre_applied
+        {
+            state.0 ^= shaderpack::pre_stage_flips("composite", flips);
+            composite_pre_applied = true;
         }
         let s = step(index, program, &mut state);
         if program.group == ProgramGroup::Prepare {
@@ -312,9 +332,19 @@ pub(crate) fn plan_frame(
             post.push(s);
         }
     }
+    if !deferred_pre_applied {
+        state.0 ^= shaderpack::pre_stage_flips("deferred", flips);
+    }
+    if translucent.is_none() {
+        translucent = Some((post.len(), state));
+    }
+    if !composite_pre_applied {
+        state.0 ^= shaderpack::pre_stage_flips("composite", flips);
+    }
     let (composite_start, (translucent_alt, translucent_mips)) =
         translucent.unwrap_or((post.len(), state));
     Ok(FramePlan {
+        shadowcomp_alt,
         prepare,
         scene_alt: scene.0,
         scene_mips: scene.1,
@@ -364,7 +394,7 @@ pub(crate) fn exchange_swap_back(
         program.validate()?;
     }
     let mut geometry_reads = 0u32;
-    let mut copied = 0u32;
+    let mut copied = frame.shadowcomp_alt;
     for program in geometry {
         for b in program.outputs.iter().flatten() {
             copied |= 1 << b;
@@ -430,7 +460,7 @@ pub(crate) fn plan_buffers(
         .iter()
         .chain(&frame.exchange)
         .fold(0, |mask, index| mask | (1 << index));
-    let mut alternate = frame.scene_alt | final_alternate;
+    let mut alternate = frame.shadowcomp_alt | frame.scene_alt | final_alternate;
     let mut used = 1 | alternate;
     let mut mipmapped = 0u32;
     for program in programs.iter().chain(geometry) {
@@ -607,6 +637,60 @@ mod tests {
         assert_eq!(plan.scene_alt, 1);
         assert_eq!(plan.post[0].read_alt, 1);
         assert_eq!(plan.swap_back, [0, 1]);
+    }
+
+    #[test]
+    fn stage_pre_flips_apply_at_boundaries_even_when_a_stage_has_no_passes() {
+        let programs = [
+            program("prepare", ProgramGroup::Prepare, &[0]),
+            program("composite", ProgramGroup::Composite, &[1]),
+            program("final", ProgramGroup::Final, &[0]),
+        ];
+        let rules = [
+            flip("prepare_pre", "colortex2", true),
+            flip("deferred_pre", "colortex3", true),
+            flip("composite_pre", "colortex4", true),
+        ];
+
+        let frame = plan_frame(&programs, &rules).unwrap();
+        assert_eq!(frame.prepare[0].read_alt, 1 << 2);
+        assert_eq!(frame.scene_alt, (1 << 0) | (1 << 2));
+        assert_eq!(
+            frame.translucent_alt,
+            (1 << 0) | (1 << 2) | (1 << 3),
+            "deferred pre-flips still apply when there are no deferred passes"
+        );
+        assert_eq!(
+            frame.post[0].read_alt,
+            (1 << 0) | (1 << 2) | (1 << 3) | (1 << 4)
+        );
+        assert_eq!(frame.composite_start, 0);
+    }
+
+    #[test]
+    fn shadowcomp_pre_flips_select_compute_reads_and_allocate_the_alternate() {
+        let programs = [program("prepare", ProgramGroup::Prepare, &[0])];
+        let rules = [flip("shadowcomp_pre", "colortex5", true)];
+
+        let frame = plan_frame(&programs, &rules).unwrap();
+        assert_eq!(frame.shadowcomp_alt, 1 << 5);
+        assert_eq!(frame.prepare[0].read_alt, 1 << 5);
+        assert_eq!(frame.scene_alt, (1 << 0) | (1 << 5));
+
+        let buffers =
+            plan_buffers(&programs, &[], &frame, &BufferDirectives::default(), &[]).unwrap();
+        assert!(
+            buffers
+                .iter()
+                .find(|buffer| buffer.index == 5)
+                .unwrap()
+                .alternate
+        );
+
+        let mut frame = frame;
+        exchange_swap_back(&mut frame, &programs, &[]).unwrap();
+        assert!(frame.swap_back.contains(&5));
+        assert!(!frame.exchange.contains(&5));
     }
 
     #[test]

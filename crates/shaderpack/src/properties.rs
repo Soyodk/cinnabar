@@ -239,10 +239,10 @@ pub enum CompareFunction {
     Always,
 }
 
-/// `flip.<program>.<buffer>=true|false`.
+/// `flip.<program>.<buffer>=true|false`, or `flip.<stage>_pre.<buffer>` before a stage.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct FlipRule {
-    /// Program after which the flip applies.
+    /// Program after which the flip applies, or a `<stage>_pre` target.
     pub program: String,
     /// Ping-pong buffer to flip, e.g. "colortex6".
     pub buffer: String,
